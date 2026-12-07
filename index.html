@@ -252,8 +252,8 @@ input[type=text]{font-size:16px}
 details.hostlogin>summary{cursor:pointer;list-style:none;font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--gold)}
 details.hostlogin>summary::-webkit-details-marker{display:none}
 details.hostlogin>summary::before{content:"▸ "}details.hostlogin[open]>summary::before{content:"▾ "}
-input[type=email]{width:100%;background:#000;border:1px solid var(--line2);color:var(--fg);padding:10px 12px;font:inherit;font-size:16px;border-radius:2px;outline:none}
-input[type=email]:focus{border-color:var(--fg)}
+input[type=email],input[type=password]{width:100%;background:#000;border:1px solid var(--line2);color:var(--fg);padding:10px 12px;font:inherit;font-size:16px;border-radius:2px;outline:none}
+input[type=email]:focus,input[type=password]:focus{border-color:var(--fg)}
 </style>
 </head>
 <body>
@@ -1397,14 +1397,6 @@ async function initOnline(){
   ON.fb=F;
   const h=(location.hash||"").replace("#","").toLowerCase();
   if(CODE_RE.test(h)) ON.codeDraft=h;
-  if(F.isSignInWithEmailLink(F.auth,location.href)){
-    const email=lsGet("sg:hostEmail");
-    if(email){
-      try{await F.signInWithEmailLink(F.auth,email,location.href);}
-      catch(e){ON.hostMsg="That sign-in link has expired or was already used. Request a new one below.";}
-      history.replaceState(null,"",location.pathname+location.hash);
-    } else ON.needEmailConfirm=true;
-  }
   F.onAuthStateChanged(F.auth,async u=>{
     ON.user=u;
     if(!u){
@@ -1496,15 +1488,13 @@ function joinPanel(small){
     <div class="err" id="err"></div></div>`;
 }
 function hostLoginPanel(){
-  if(ON.needEmailConfirm) return `<div class="panel corner onl" style="margin-top:18px"><div class="eyebrow">Finish signing in as host</div>
-    <p>You opened a sign-in link on a different device or browser. Type the same email address to finish.</p>
-    <div class="joinrow"><div><label class="lbl">Email</label><input type="email" id="hemail" value="${esc(ON.emailDraft)}"></div><div></div>
-    <button class="btn solid" id="hconfirm">Sign in →</button></div><div class="err" id="herr"></div></div>`;
-  return `<details class="panel onl hostlogin" style="margin-top:18px" ${ON.linkSent||ON.hostMsg?"open":""}><summary>Hosting a game? Sign in as host</summary>
-    ${ON.linkSent?`<p class="ackbox ok">✓ Check your inbox for a sign-in link from Firebase (look in spam too). Open it on <b>this</b> device and browser.</p>`:
-    `<p>Hosts create rooms and run the reveal. We'll email you a sign-in link, so there's no password.</p>
-    <div class="joinrow"><div><label class="lbl">Your email</label><input type="email" id="hemail" placeholder="you@example.com" value="${esc(ON.emailDraft)}"></div><div></div>
-    <button class="btn" id="hsend">Email me a link →</button></div>`}
+  return `<details class="panel onl hostlogin" style="margin-top:18px" ${ON.hostMsg||ON.hostOpen?"open":""}><summary>Hosting a game? Sign in as host</summary>
+    <p>Hosts create rooms and run the reveal. First time? Type your email and a password (at least 6 characters), then click <b>Create host account</b>. After that, just <b>Sign in</b>.</p>
+    <div class="joinrow"><div><label class="lbl">Email</label><input type="email" id="hemail" placeholder="you@example.com" value="${esc(ON.emailDraft)}" autocomplete="username"></div>
+      <div><label class="lbl">Password</label><input type="password" id="hpass" autocomplete="current-password"></div><div></div></div>
+    <div class="actions" style="justify-content:flex-start;margin-top:12px">
+      <button class="btn solid" id="hin">Sign in</button><button class="btn" id="hnew">Create host account</button>
+      <button class="btn ghost sm" id="hreset">Forgot password?</button></div>
     <div class="err ${ON.hostMsg?"show":""}" id="herr">${esc(ON.hostMsg)}</div></details>`;
 }
 function hostPanel(){
@@ -1565,19 +1555,31 @@ function bindHome(){
   if($("#join")) $("#join").onclick=()=>joinRoom($("#pcode").value,$("#pname").value,$("#err"));
   if($("#create")) $("#create").onclick=createRoom;
   if($("#signout")) $("#signout").onclick=async e=>{e.preventDefault();stopHost();try{await F.signOut(F.auth);}catch(err){}};
-  if($("#hsend")) $("#hsend").onclick=async()=>{
-    const email=($("#hemail").value||"").trim(),b=$("#hsend");
+  const hostAuth=async(kind)=>{
+    const email=($("#hemail").value||"").trim(),pass=$("#hpass").value||"";
+    ON.emailDraft=email;ON.hostOpen=true;
     if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)){ON.hostMsg="Enter a valid email address.";return renderHome();}
-    b.disabled=true;b.textContent="Sending…";
-    try{await F.sendSignInLinkToEmail(F.auth,email,{url:location.origin+location.pathname,handleCodeInApp:true});lsSet("sg:hostEmail",email);ON.linkSent=true;ON.hostMsg="";}
-    catch(e){ON.hostMsg=errText(e).includes("unauthorized")?"This website isn't on Firebase's allowed list yet (Authentication → Settings → Authorized domains).":"Couldn't send the link ("+errText(e)+"). Check that Email link sign-in is turned on in Firebase.";}
-    renderHome();
+    if(kind!=="reset"&&pass.length<6){ON.hostMsg="Passwords need at least 6 characters.";return renderHome();}
+    try{
+      if(kind==="in") await F.signInWithEmailAndPassword(F.auth,email,pass);
+      else if(kind==="new") await F.createUserWithEmailAndPassword(F.auth,email,pass);
+      else {await F.sendPasswordResetEmail(F.auth,email);ON.hostMsg="✓ If that email has a host account, a password reset email is on its way (check spam too).";return renderHome();}
+      ON.hostMsg="";
+    }catch(e){
+      const c=errText(e);
+      ON.hostMsg=c.includes("email-already-in-use")?"That email already has a host account. Click Sign in instead."
+        :c.includes("invalid-credential")||c.includes("wrong-password")||c.includes("user-not-found")?"Email or password didn't match. First time here? Click Create host account."
+        :c.includes("weak-password")?"Pick a longer password (at least 6 characters)."
+        :c.includes("operation-not-allowed")?"Email/Password sign-in is switched off in Firebase (Authentication → Sign-in method)."
+        :c.includes("too-many-requests")?"Too many tries. Wait a few minutes and try again."
+        :"Couldn't sign in ("+c+").";
+      renderHome();
+    }
   };
-  if($("#hconfirm")) $("#hconfirm").onclick=async()=>{
-    const email=($("#hemail").value||"").trim();
-    try{await F.signInWithEmailLink(F.auth,email,location.href);ON.needEmailConfirm=false;history.replaceState(null,"",location.pathname+location.hash);}
-    catch(e){const h=$("#herr");h.textContent="That didn't work ("+errText(e)+"). Check the email, or request a new link.";h.classList.add("show");}
-  };
+  if($("#hin")) $("#hin").onclick=()=>hostAuth("in");
+  if($("#hnew")) $("#hnew").onclick=()=>hostAuth("new");
+  if($("#hreset")) $("#hreset").onclick=()=>hostAuth("reset");
+  const hp=$("#hpass"); if(hp) hp.onkeydown=e=>{if(e.key==="Enter")hostAuth("in");};
   document.querySelectorAll(".roomcard").forEach(card=>{
     const code=card.dataset.code,err=card.querySelector(".err");
     card.querySelectorAll("[data-act]").forEach(b=>b.onclick=async()=>{
@@ -1717,10 +1719,10 @@ renderHome();
 </script>
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import {getAuth,onAuthStateChanged,signInAnonymously,sendSignInLinkToEmail,isSignInWithEmailLink,signInWithEmailLink,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getAuth,onAuthStateChanged,signInAnonymously,signInWithEmailAndPassword,createUserWithEmailAndPassword,sendPasswordResetEmail,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {getFirestore,doc,getDoc,getDocs,setDoc,updateDoc,collection,query,where,onSnapshot,writeBatch,Timestamp,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 const app=initializeApp({apiKey:"AIzaSyCOqWtW-rVsXoN0k4nMMyD5B8yhF36da1k",authDomain:"survival-guild.firebaseapp.com",projectId:"survival-guild",storageBucket:"survival-guild.firebasestorage.app",messagingSenderId:"609142182952",appId:"1:609142182952:web:72ea2c59ede94dc8a7911d"});
-window.FB={auth:getAuth(app),db:getFirestore(app),onAuthStateChanged,signInAnonymously,sendSignInLinkToEmail,isSignInWithEmailLink,signInWithEmailLink,signOut,
+window.FB={auth:getAuth(app),db:getFirestore(app),onAuthStateChanged,signInAnonymously,signInWithEmailAndPassword,createUserWithEmailAndPassword,sendPasswordResetEmail,signOut,
   doc,getDoc,getDocs,setDoc,updateDoc,collection,query,where,onSnapshot,writeBatch,Timestamp,serverTimestamp};
 initOnline();
 </script>
