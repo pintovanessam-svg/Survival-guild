@@ -1,1 +1,1 @@
-# Survivial-guild
+# Survival-guild
